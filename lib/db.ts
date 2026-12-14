@@ -596,6 +596,20 @@ async function waitForClaimedLink(id: string, phone: string, attempt: number): P
   return dbGetOrCreatePaymentLink(id, phone, attempt + 1);
 }
 
+// True when this exact Razorpay payment is already recorded on the link's row,
+// i.e. a redelivered webhook rather than money that needs reconciling.
+export async function dbPaymentAlreadyRecorded(paymentLinkId: string, paymentId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin()
+    .from("appointments")
+    .select("id")
+    .eq("razorpay_payment_link_id", paymentLinkId)
+    .eq("razorpay_payment_id", paymentId)
+    .eq("paid", true)
+    .maybeSingle();
+  if (error) throw error;
+  return !!data;
+}
+
 // Called by the Razorpay webhook on payment_link.paid. Flipping paid also
 // promotes a payment_pending booking to reserved — that's the moment the
 // appointment becomes real and shows up in the queues. A legacy unpaid

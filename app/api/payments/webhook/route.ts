@@ -4,7 +4,7 @@
 // always ack 200 quickly so Razorpay doesn't retry-storm a slow/erroring
 // handler; a bad signature or unhandled event is logged and swallowed.
 import { NextResponse, type NextRequest } from "next/server";
-import { dbMarkPaidByPaymentLink } from "@/lib/db";
+import { dbMarkPaidByPaymentLink, dbPaymentAlreadyRecorded } from "@/lib/db";
 import { sendPaymentReceived, sendBookingConfirmation } from "@/lib/meta-whatsapp";
 import { sendNewAppointmentEmail } from "@/lib/mailer";
 import { verifyWebhookSignature } from "@/lib/razorpay";
@@ -38,12 +38,15 @@ export async function POST(req: NextRequest) {
       if (!confirmOk) await reportError("payments/webhook", new Error("WhatsApp confirmation notify failed"), { severity: "warning", info: { channel: "whatsapp_confirm", appt: appt.id } });
       const emailOk = await sendNewAppointmentEmail(appt);
       if (!emailOk) await reportError("payments/webhook", new Error("email notify failed"), { severity: "warning", info: { channel: "email", appt: appt.id } });
+    } else if (paymentId && (await dbPaymentAlreadyRecorded(paymentLinkId, paymentId))) {
+      // Razorpay redelivered an event we already handled. Nothing to reconcile.
+      console.log("payments/webhook: duplicate delivery ignored", JSON.stringify({ paymentLinkId, paymentId }));
     } else {
       // Money was captured at Razorpay but no payment_pending row matched.
-      // Either a duplicate delivery (already paid — harmless) or the clinic's
-      // payment-timeout cron cancelled the row before this webhook landed.
+      // Most likely the clinic's payment-timeout cron cancelled the row
+      // before this webhook landed.
       // Log loudly either way so the clinic can reconcile captured money.
-      console.error("payments/webhook: paid event matched no payment_pending row (duplicate or slot expired)", JSON.stringify({ paymentLinkId, paymentId }));
+      console.error("payments/webhook: paid event matched no payment_pending row (slot expired or row changed)", JSON.stringify({ paymentLinkId, paymentId }));
       // Money was captured — even if the row raced ahead, the clinic must
       // reconcile it. Critical so it lands as an instant alert, not a digest.
       await report({ source: "payments/webhook", message: "Paid event matched no payment_pending row — money to reconcile", severity: "critical", info: { paymentLinkId, paymentId } });
